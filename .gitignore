@@ -5,3 +5,5 @@ web/src/wasm/
 web/dist/
 .DS_Store
 
+# Local datasets (licensed for local use only; never commit, D60)
+data/
