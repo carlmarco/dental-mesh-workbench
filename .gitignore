@@ -4,3 +4,4 @@ node_modules/
 web/src/wasm/
 web/dist/
 .DS_Store
+
