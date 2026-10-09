@@ -7,3 +7,6 @@ web/dist/
 
 # Local datasets (licensed for local use only; never commit, D60)
 data/
+
+# Screenshot left by a failed README recording (web/scripts/record-demo.mjs)
+web/record-failure.png
