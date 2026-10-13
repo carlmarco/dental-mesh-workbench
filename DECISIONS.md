@@ -1081,3 +1081,28 @@ Each entry: the choice, the alternatives considered, and the reason.
   length CV 2.51 -> 0.14 (scans are strongly adaptive); faces x1.94; original vertices to the remeshed surface: mean
   0.006 mm, max 0.25 mm (medians over scans). Slow: median 61 s per scan (set-based neighbour queries rebuilt for
   every operation); a half-edge implementation with local updates is the upgrade path.
+
+## D100. Where the per-tooth cut's remaining error comes from: oracle suite (validation, 120 scans)
+- Diagnostics hook (MarginParams::seed_groups) to inject true groupings. Per-tooth cut 0.280 mm, F1@0.5 0.910.
+  Real cusp seeds with those on true gingiva removed: 0.249 (-0.031, t -3.3). Plus seeds grouped by their true tooth:
+  0.240 (-0.040, t -3.8). One seed per true tooth (its highest vertex): 0.440, worse (+0.16 on 87 of 120): several cusp
+  seeds spread over a crown beat one perfect seed (coverage matters more than correctness). Best of Voronoi / binary
+  cut / per-tooth chosen per scan with hindsight: 0.271 (per-tooth already best on 92 of 120): errors are correlated, so
+  an ensemble cannot help.
+- Reading: perfect seeding and grouping is worth ~14%; most of the remaining error is in where the boundary lies.
+
+## D101. No systematic offset; gum-connected strip carving does not help either
+- Bias test (validation): growing or shrinking the per-tooth tooth region by one vertex ring makes ASSD worse on 120 and
+  119 of 120 scans (+0.054 / +0.066 mm); two rings +0.21 / +0.20. Where the boundary is right, it is right to within one
+  ring; there is no calibration error.
+- Decomposition (per-tooth cut, validation): recall 0.888, precision 0.933. Recall misses > 1 mm off are 6.4% of the
+  true boundary, 62.6% of them interdental over-extension (~4.0%, down from 5.6% with the binary cut). The missed
+  interdental boundary still sits on the strongest creases (ring median kappa_min -6.62 /mm); strip median width 0.15 mm.
+- Targeted carving (strip_reach): carve tooth|tooth boundary vertices only if connected to the gingiva through other
+  candidates within a reach, since the labelled strip runs up the slot below the contact while the gap above the contact
+  is a crease without gum. Sweep (60 sweep scans, baseline 0.274 / F1 0.916): reach 1.5 mm 0.267-0.268 (t -1.5/-1.7,
+  F1 0.903-0.905, i.e. lower); 3 mm +0.043/+0.053; 5 mm +0.079/+0.104. Not adopted (off by default).
+- Conclusion: the remaining error is mostly information-limited. The largest loss is a labelling convention (a gum strip
+  thinner than a mesh edge between touching crowns) that local geometry does not determine; reproducing it geometrically
+  has now failed twice (D85, D101). The next accuracy step is learned evidence (a network's per-tooth labels, then the
+  network + graph-cut hybrid), not another energy term.

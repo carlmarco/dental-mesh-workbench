@@ -6,6 +6,7 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <map>
 #include <queue>
 #include <unordered_map>
 #include <vector>
@@ -434,7 +435,16 @@ std::vector<std::uint8_t> margin_labels(const HalfEdgeMesh& m, const MarginInput
 
     // --- PerToothCut (D85): group the seed tips into teeth on the binary tooth region, then alpha-expansion.
     std::vector<int> grp;
-    if (p.group_crease >= 1e8) {  // no grouping: every seed tip in the tooth region is its own label
+    if (p.seed_groups) {  // diagnostics: groups given (oracle), renumbered densely over the seed tips that have one
+        std::unordered_map<std::uint32_t, int> given;
+        for (std::size_t i = 0; i < in.cusp_tips.size() && i < p.seed_groups->size(); ++i) given[in.cusp_tips[i]] = (*p.seed_groups)[i];
+        std::map<int, int> dense;
+        for (std::uint32_t v : seed_tips) {
+            const auto it = given.find(v);
+            const int gid = it == given.end() ? -1 : it->second;
+            grp.push_back(gid < 0 ? -1 : dense.emplace(gid, static_cast<int>(dense.size())).first->second);
+        }
+    } else if (p.group_crease >= 1e8) {  // no grouping: every seed tip in the tooth region is its own label
         for (std::uint32_t v : seed_tips) grp.push_back(tooth[v] ? static_cast<int>(grp.size()) : -1);
         int next = 0;
         for (int& x : grp) x = x < 0 ? -1 : next++;
@@ -603,6 +613,29 @@ std::vector<std::uint8_t> margin_labels(const HalfEdgeMesh& m, const MarginInput
         if (la == 0 || lb == 0 || la == lb) continue;
         const std::uint32_t deeper = in.kmin[a] <= in.kmin[b] ? a : b;
         if (in.kmin[deeper] < p.strip_kmin && fixed[deeper] < 0) carve.push_back(deeper);
+    }
+    if (p.strip_reach > 0.0 && !carve.empty()) {
+        // D101: the labels' strip runs up the slot BELOW the contact, starting at the gum line; the gap above the contact
+        // (between the occlusal surfaces) is also a crease but has no gum. Keep only candidates connected to the gingiva
+        // through other candidates, within strip_reach of a candidate that touches gingiva.
+        std::vector<std::uint8_t> is_candidate(nv, 0);
+        for (std::uint32_t v : carve) is_candidate[v] = 1;
+        std::vector<double> reach(nv, std::numeric_limits<double>::infinity());
+        std::vector<std::uint32_t> queue;
+        for (std::uint32_t v : carve) {
+            bool touches_gum = false;
+            for (std::uint32_t w : one_ring(m, v)) touches_gum = touches_gum || (in.arch[w] && f[node[w]] == 0);
+            if (touches_gum && reach[v] > 0.0) reach[v] = 0.0, queue.push_back(v);
+        }
+        for (std::size_t k = 0; k < queue.size(); ++k) {  // breadth-first; distances are edge-path lengths
+            const std::uint32_t v = queue[k];
+            for (std::uint32_t w : one_ring(m, v)) {
+                if (!is_candidate[w]) continue;
+                const double d = reach[v] + norm(m.positions[w] - m.positions[v]);
+                if (d < reach[w] && d <= p.strip_reach) reach[w] = d, queue.push_back(w);
+            }
+        }
+        std::erase_if(carve, [&](std::uint32_t v) { return !(reach[v] <= p.strip_reach); });
     }
     for (std::uint32_t v : carve) tooth[v] = 0;
     remove_small_tooth_regions(m, tooth, p.min_tooth_region);

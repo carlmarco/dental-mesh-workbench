@@ -36,21 +36,37 @@ namespace {
 
 // Sentinel values of cusp_seed_quantile that select label-using ORACLE diagnostics (D75, D77).
 constexpr double kOracle = -1.0, kHeightOracle = -2.0, kBothOracles = -3.0;
+// D100 oracles on the per-tooth cut (labels used: diagnostics, not methods):
+//   kOracleFilterGroup   real cusp seeds, those on true gingiva removed, the rest grouped by their true tooth
+//   kOracleTopsOwnGroup  one seed per true tooth (its highest vertex), grouped by the method's own group_cusps
+//   kOracleTops          one seed per true tooth, each its own label (perfect seeds and grouping)
+constexpr double kOracleFilterGroup = -7.0, kOracleTopsOwnGroup = -6.0, kOracleTops = -5.0;
 constexpr double kExternal = -4.0;  // score mode: labels read from a prediction file, not computed (D81)
 std::string g_external_label = "external predictions";
 
 struct Config {
     MarginParams p;
+    int rings = 0;  // D101 bias test: grow (+) or shrink (-) the tooth labels by this many vertex rings afterwards
     std::string label() const {
+        if (rings != 0) {
+            char r[96];
+            std::snprintf(r, sizeof r, "per-tooth cut, tooth region %s by %d vertex ring%s", rings > 0 ? "grown" : "shrunk", std::abs(rings),
+                          std::abs(rings) == 1 ? "" : "s");
+            return r;
+        }
         char b[160];
         if (p.cusp_seed_quantile == kExternal) std::snprintf(b, sizeof b, "%s", g_external_label.c_str());
+        else if (p.cusp_seed_quantile == kOracleFilterGroup) std::snprintf(b, sizeof b, "ORACLE per-tooth: real seeds, gingival removed, grouped by true tooth");
+        else if (p.cusp_seed_quantile == kOracleTopsOwnGroup) std::snprintf(b, sizeof b, "ORACLE per-tooth: one seed per true tooth, own grouping");
+        else if (p.cusp_seed_quantile == kOracleTops) std::snprintf(b, sizeof b, "ORACLE per-tooth: one seed per true tooth, own label each");
+        else if (p.cusp_seed_quantile == kOracle && p.method == Method::PerToothCut) std::snprintf(b, sizeof b, "ORACLE per-tooth: real seeds, gingival removed");
         else if (p.method == Method::HeightPlane) std::snprintf(b, sizeof b, "plane cut q=%.2f", p.plane_quantile);
         else if (p.method == Method::GraphCut)
             std::snprintf(b, sizeof b, "GraphCut mu=%.2f beta=%.0f alpha=%.0f tq=%.2f islands<%.0f%s", p.cut_smoothness, p.cut_crease,
                           p.valley_weight, p.tooth_quantile, p.min_tooth_region, p.seed_model ? " + classifier" : "");
         else if (p.method == Method::PerToothCut)
-            std::snprintf(b, sizeof b, "PerToothCut tau=%s strip<%s R=%.0f label_r=%.0f%s%s", p.group_crease >= 1e8 ? "none" : std::to_string(p.group_crease).substr(0, 5).c_str(),
-                          p.strip_kmin < -1e8 ? "off" : std::to_string(p.strip_kmin).substr(0, 4).c_str(), p.expansion_radius,
+            std::snprintf(b, sizeof b, "PerToothCut tau=%s strip<%s reach=%.1f R=%.0f label_r=%.0f%s%s", p.group_crease >= 1e8 ? "none" : std::to_string(p.group_crease).substr(0, 5).c_str(),
+                          p.strip_kmin < -1e8 ? "off" : std::to_string(p.strip_kmin).substr(0, 4).c_str(), p.strip_reach, p.expansion_radius,
                           p.label_radius, p.star_prior ? (p.star_plain ? " star(plain)" : " star") : "",
                           p.vertex_model ? (" + unary w=" + std::to_string(p.vertex_weight).substr(0, 4)).c_str() : (p.seed_model ? " + classifier" : ""));
         else if (p.cusp_seed_quantile == kHeightOracle) std::snprintf(b, sizeof b, "ORACLE: height seeds on true gingiva removed (+clf)");
@@ -146,6 +162,37 @@ std::vector<Config> validate_configs() {
     }
     if (g_experiment == "errors") {
         c.push_back({graph_cut(false)});  // D80: where does the per-vertex error of the public method sit?
+        return c;
+    }
+    if (g_experiment == "strip") {  // D101: gum-connected strip carving (sweep scans)
+        MarginParams pt = graph_cut(false);
+        pt.method = Method::PerToothCut, pt.group_crease = -1.25;
+        c.push_back({pt});
+        for (double k : {0.0, -2.0})
+            for (double reach : {1.5, 3.0, 5.0}) {
+                MarginParams q = pt;
+                q.strip_kmin = k, q.strip_reach = reach;
+                c.push_back({q});
+            }
+        return c;
+    }
+    if (g_experiment == "bias") {  // D101: is the boundary systematically offset from the labels? (validation scans)
+        MarginParams pt = graph_cut(false);
+        pt.method = Method::PerToothCut, pt.group_crease = -1.25;
+        for (int r : {0, -2, -1, 1, 2}) c.push_back({pt, r});
+        return c;
+    }
+    if (g_experiment == "pt_oracles") {  // D100: where is the per-tooth cut's remaining error? (validation scans)
+        MarginParams pt = graph_cut(false);
+        pt.method = Method::PerToothCut, pt.group_crease = -1.25;
+        c.push_back({pt});
+        for (double sentinel : {kOracle, kOracleFilterGroup, kOracleTopsOwnGroup, kOracleTops}) {
+            MarginParams o = pt;
+            o.cusp_seed_quantile = sentinel;
+            c.push_back({o});
+        }
+        c.push_back({voronoi(2560.0, 0.0, 0.15, 1.0, true)});  // for the best-of-three selection oracle
+        c.push_back({graph_cut(false)});
         return c;
     }
     if (g_experiment == "unary") {  // D88: learned data term weight w on the per-tooth cut (sweep scans)
@@ -694,6 +741,25 @@ int main(int argc, char** argv) {
                 }
                 pp.tooth_seed_veto = &veto;
                 tooth = margin_labels(m, filtered, val, pp);
+            } else if (p.cusp_seed_quantile == kOracleFilterGroup || p.cusp_seed_quantile == kOracleTopsOwnGroup ||
+                       p.cusp_seed_quantile == kOracleTops) {
+                MarginInputs oracle_in = in;
+                std::vector<int> groups;
+                if (p.cusp_seed_quantile == kOracleFilterGroup) {
+                    std::erase_if(oracle_in.cusp_tips, [&](std::uint32_t v) { return truth[v] == 0; });
+                    for (std::uint32_t v : oracle_in.cusp_tips) groups.push_back(fdi[v]);
+                } else {
+                    std::map<int, std::uint32_t> top;  // highest arch vertex of each true tooth
+                    for (std::uint32_t v = 0; v < fdi.size(); ++v)
+                        if (fdi[v] != 0 && in.arch[v] && (!top.count(fdi[v]) || in.height[v] > in.height[top[fdi[v]]])) top[fdi[v]] = v;
+                    oracle_in.cusp_tips.clear();
+                    for (const auto& [t, v] : top) oracle_in.cusp_tips.push_back(v), groups.push_back(t);
+                }
+                oracle_in.seed_features.clear();  // no classifier on oracle seeds
+                MarginParams pp = p;
+                pp.cusp_seed_quantile = 0.0, pp.seed_model = nullptr;
+                if (p.cusp_seed_quantile != kOracleTopsOwnGroup) pp.seed_groups = &groups;
+                tooth = margin_labels(m, oracle_in, val, pp);
             } else if (p.cusp_seed_quantile == kOracle) {  // oracle: drop seeds on true gingiva (diagnostic only)
                 MarginInputs filtered = in;
                 std::erase_if(filtered.cusp_tips, [&](std::uint32_t v) { return truth[v] == 0; });
@@ -704,6 +770,19 @@ int main(int argc, char** argv) {
                 const auto tl = std::chrono::steady_clock::now();
                 tooth = margin_labels(m, in, val, p);
                 totals[c].label_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tl).count();
+            }
+            for (int ring = 0; ring < std::abs(configs[c].rings); ++ring) {  // morphological grow / shrink on the arch
+                std::vector<std::uint8_t> next = tooth;
+                const std::uint8_t from = configs[c].rings > 0 ? 0 : 1;  // vertices that may change
+                for (std::uint32_t v = 0; v < tooth.size(); ++v) {
+                    if (tooth[v] != from || !in.arch[v]) continue;
+                    for (std::uint32_t w : one_ring(m, v))
+                        if (tooth[w] != from) {
+                            next[v] = from ? 0 : 1;
+                            break;
+                        }
+                }
+                tooth = std::move(next);
             }
             totals[c].add(compare_boundaries(edge_midpoints(m, label_boundary_edges(m, tooth)), gt_line),
                           region_iou(tooth, truth, ops.star0));
@@ -820,6 +899,16 @@ int main(int argc, char** argv) {
                     " Dijkstras %.0f, unary %.0f, alpha-expansion %.0f; labels per scan %.1f\n", g_timings.seeds / n,
                     g_timings.binary_dijkstra / n, g_timings.binary_cut / n, g_timings.grouping / n, g_timings.label_dijkstra / n,
                     g_timings.unary / n, g_timings.expansion / n, double(g_timings.labels) / n);
+    }
+    if (g_experiment == "pt_oracles" && configs.size() >= 7) {
+        // Best of Voronoi (row 5), binary cut (row 6), per-tooth cut (row 0), chosen per scan with hindsight.
+        std::vector<double> best;
+        for (std::size_t i = 0; i < totals[0].assd.size(); ++i)
+            best.push_back(std::min({totals[0].assd[i], totals[5].assd[i], totals[6].assd[i]}));
+        std::size_t pt_best = 0;
+        for (std::size_t i = 0; i < best.size(); ++i) pt_best += totals[0].assd[i] == best[i];
+        std::printf("\nORACLE selection (best of Voronoi / binary cut / per-tooth per scan): ASSD mean %.3f mm (per-tooth alone %.3f);"
+                    " per-tooth already best on %zu of %zu scans\n", mean(best), mean(totals[0].assd), pt_best, best.size());
     }
     std::printf("\nlabelling time per scan (ms, after shared inputs; native Release):");
     for (const auto& t : totals) std::printf(" %.0f", t.label_ms / double(std::max<std::size_t>(used, 1)));

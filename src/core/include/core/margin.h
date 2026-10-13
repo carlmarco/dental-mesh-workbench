@@ -51,6 +51,8 @@ struct MarginParams {
     double group_crease = -1.5;      // PerToothCut: tau for group_cusps (1/mm); >= 1e8 = no grouping (one label per tip)
     double strip_kmin = -1e300;      // PerToothCut: carve tooth|tooth boundary vertices with kappa_min below this (off:
                                      // every carving variant was worse on the sweep scans, D85)
+    double strip_reach = 0.0;        // PerToothCut, D101: if > 0, carve only strip vertices connected to the gingiva along
+                                     // the tooth|tooth boundary, within this distance (mm) of where it meets the gingiva
     int expansion_sweeps = 3;        // PerToothCut: alpha-expansion sweeps over all labels (stops early if stable)
     bool star_plain = false;         // PerToothCut star prior: trees from plain edge lengths ("straight rays") instead of
                                      // the crease-weighted distances of the unary
@@ -68,6 +70,9 @@ struct MarginParams {
     double seed_threshold = 0.5;
     // DIAGNOSTICS ONLY (oracle experiments, D77): vertices flagged 1 may not seed teeth. Null = off.
     const std::vector<std::uint8_t>* tooth_seed_veto = nullptr;
+    // DIAGNOSTICS ONLY (oracle experiments, D100): a group id per entry of MarginInputs::cusp_tips (-1 = no group);
+    // PerToothCut then uses these groups instead of group_cusps. Null = off.
+    const std::vector<int>* seed_groups = nullptr;
     MarginTimings* timings = nullptr;  // diagnostics: per-stage wall time (null = off)
     // Learned per-vertex data term (D88): P(tooth | local features) from a logistic model adds
     // -w A log P to tooth labels and -w A log(1 - P) to gingiva (binary and per-tooth cuts). Non-owning; null = off.
